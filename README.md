@@ -52,10 +52,12 @@ The app binary has a few helpers for troubleshooting:
 ```bash
 /Applications/MonitorSound.app/Contents/MacOS/MonitorSound --list
 /Applications/MonitorSound.app/Contents/MacOS/MonitorSound --set-volume <serial> 30
+/Applications/MonitorSound.app/Contents/MacOS/MonitorSound --select HDMI
 /Applications/MonitorSound.app/Contents/MacOS/MonitorSound --check
 ```
 
 `--list` shows the audio outputs, the monitors found over DDC, their serials and current volume.
+`--select` switches output by connection type or UID, the same way the menu does.
 `--check` tells you whether the current output is playing and revives it if it's stuck.
 
 ## How it works
@@ -71,7 +73,13 @@ The app binary has a few helpers for troubleshooting:
   wait forever for the audio clock. Switching to another output and back doesn't fix it.
   MonitorSound checks the output by starting a silent audio callback; if no audio cycle arrives,
   it changes the device's sample rate and back (48 kHz → 44.1 kHz → 48 kHz), which makes the
-  driver set the link up again.
+  driver set the link up again. The check gives up after 0.3 s, because starting a stuck device
+  can block for about 10 seconds before it fails.
+- **Reviving before switching.** A monitor tends to get stuck a few seconds after apps stop using
+  it. An app that opens a stuck device (Chrome, for one) stalls and doesn't recover, and YouTube
+  gives up on the video, so MonitorSound gets a monitor ready *before* switching to it. Switches
+  take up to about a second when the monitor needs reviving. It also revives the monitor you
+  just left, so switching back from System Settings or the Sound menu plays right away too.
 - **After wake**, MonitorSound waits for the display link, returns to the output you last chose
   and runs the same check. Output changes macOS makes while the displays are asleep, or because
   a device disappeared, are not treated as your choice.

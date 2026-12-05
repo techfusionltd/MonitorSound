@@ -172,11 +172,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let uid = sender.representedObject as? String,
               let device = AudioOutput.allOutputs().first(where: { $0.uid == uid }) else { return }
         lastChosenUID = uid
-        if AudioOutput.current() == device {
-            reviveIfNeeded(device) // re-picking a silent output should fix it too
-        } else {
-            AudioOutput.setCurrent(device) // outputChanged() revives it
-        }
+        // Revive before switching, so apps never open a stuck monitor; re-picking the current
+        // output fixes it too.
+        audioQueue.async { AudioOutput.select(device) }
     }
 
     /// Display audio can be selected yet stuck silent; check it and kick it if so.
@@ -216,10 +214,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reviveIfNeeded(current) // covers switches made here, in System Settings or the Sound menu
         let previousDevice = previous.flatMap { uid in AudioOutput.allOutputs().first { $0.uid == uid } }
         if previous == nil || previousDevice != nil { lastChosenUID = current.uid }
-        // A monitor tends to get stuck once you switch away from it; fix it now so it plays
-        // straight away next time.
+        // A monitor gets stuck within a few seconds of apps leaving it; fix it after that, so a
+        // switch back from System Settings or the Sound menu plays straight away too.
         if let previousDevice, previousDevice.isDisplayAudio {
-            audioQueue.asyncAfter(deadline: .now() + 1) { AudioOutput.revive(previousDevice) }
+            audioQueue.asyncAfter(deadline: .now() + 5) { AudioOutput.revive(previousDevice) }
         }
     }
 

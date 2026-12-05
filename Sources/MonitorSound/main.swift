@@ -4,6 +4,7 @@ import MonitorSoundCore
 // Command-line helpers for troubleshooting without the menu:
 //   MonitorSound --list                   audio outputs, plus monitors and their DDC volume
 //   MonitorSound --set-volume <serial> N  set a monitor's speaker volume over DDC
+//   MonitorSound --select <uid|connection> switch output (e.g. --select HDMI), reviving it first
 //   MonitorSound --check                  check the current output plays; revive it if stuck
 let args = CommandLine.arguments
 if args.contains("--list") {
@@ -27,6 +28,14 @@ if let i = args.firstIndex(of: "--set-volume"), i + 2 < args.count, let value = 
         exit(1)
     }
     exit(monitor.write(DDCPacket.VCP.volume, value) ? 0 : 1)
+}
+if let i = args.firstIndex(of: "--select"), i + 1 < args.count {
+    let key = args[i + 1].lowercased()
+    guard let device = AudioOutput.allOutputs().first(where: { $0.uid.lowercased() == key || $0.connection.lowercased() == key }) else {
+        print("No output \(args[i + 1]). Run --list to see outputs.")
+        exit(1)
+    }
+    exit(AudioOutput.select(device) ? 0 : 1)
 }
 if args.contains("--check") {
     guard let current = AudioOutput.current() else { print("No audio output."); exit(1) }

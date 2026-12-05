@@ -57,9 +57,8 @@ public enum AudioOutput {
         return AudioObjectSetPropertyData(system, &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &id) == noErr
     }
 
-    /// Makes the device with `uid` the output again (waiting up to `timeout` seconds for it to
-    /// reappear after wake) and revives it if it's HDMI/DisplayPort audio that got stuck.
-    /// Blocks; call it off the main thread.
+    /// Makes the device with `uid` the output again, waiting up to `timeout` seconds for it to
+    /// reappear after wake. Blocks; call it off the main thread.
     @discardableResult
     public static func restore(uid: String, timeout: TimeInterval = 20) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -69,8 +68,16 @@ public enum AudioOutput {
             target = allOutputs().first { $0.uid == uid }
         }
         guard let target else { return false }
-        if current() != target, !setCurrent(target) { return false }
-        return !target.isDisplayAudio || revive(target)
+        return select(target)
+    }
+
+    /// Makes `device` the output, reviving it first if it's stuck display audio: an app that
+    /// opens a stuck device (Chrome, for one) stalls and doesn't recover when it's revived later.
+    /// Blocks for up to about a second; call it off the main thread.
+    @discardableResult
+    public static func select(_ device: AudioDevice) -> Bool {
+        let playing = !device.isDisplayAudio || revive(device)
+        return (current() == device || setCurrent(device)) && playing
     }
 
     /// HDMI/DisplayPort audio sometimes gets stuck: the device is listed and can be selected,
@@ -98,15 +105,23 @@ public enum AudioOutput {
     /// Whether the device actually runs: starts a silent IO callback and waits for the first cycle.
     public static func isProcessing(_ device: AudioDevice, timeout: TimeInterval = 0.3) -> Bool {
         let firstCycle = DispatchSemaphore(value: 0)
+        let checked = DispatchSemaphore(value: 0)
         var signaled = false // only touched on the IO thread
         var procID: AudioDeviceIOProcID?
         guard AudioDeviceCreateIOProcIDWithBlock(&procID, device.id, nil, { _, _, _, _, _ in
             if !signaled { signaled = true; firstCycle.signal() }
         }) == noErr, let procID else { return false }
-        defer { AudioDeviceDestroyIOProcID(device.id, procID) }
-        guard AudioDeviceStart(device.id, procID) == noErr else { return false }
-        defer { AudioDeviceStop(device.id, procID) }
-        return firstCycle.wait(timeout: .now() + timeout) == .success
+        // On a stuck device AudioDeviceStart can block for ~10 s before failing, so start it on
+        // another thread and give up after `timeout`; that thread cleans up when Start returns.
+        DispatchQueue.global().async {
+            let started = AudioDeviceStart(device.id, procID) == noErr
+            checked.wait()
+            if started { AudioDeviceStop(device.id, procID) }
+            AudioDeviceDestroyIOProcID(device.id, procID)
+        }
+        let running = firstCycle.wait(timeout: .now() + timeout) == .success
+        checked.signal()
+        return running
     }
 
     private static func nominalRate(_ device: AudioDevice) -> Float64? {
