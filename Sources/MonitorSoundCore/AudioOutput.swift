@@ -57,9 +57,8 @@ public enum AudioOutput {
         return AudioObjectSetPropertyData(system, &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &id) == noErr
     }
 
-    /// Makes the device with `uid` the output again (waiting up to `timeout` seconds for it to
-    /// reappear after wake) and revives it if it's HDMI/DisplayPort audio that got stuck.
-    /// Blocks; call it off the main thread.
+    /// Makes the device with `uid` the output again, waiting up to `timeout` seconds for it to
+    /// reappear after wake. Blocks; call it off the main thread.
     @discardableResult
     public static func restore(uid: String, timeout: TimeInterval = 20) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -69,39 +68,60 @@ public enum AudioOutput {
             target = allOutputs().first { $0.uid == uid }
         }
         guard let target else { return false }
-        if current() != target, !setCurrent(target) { return false }
-        return !target.isDisplayAudio || revive(target)
+        return select(target)
+    }
+
+    /// Makes `device` the output, reviving it first if it's stuck display audio: an app that
+    /// opens a stuck device (Chrome, for one) stalls and doesn't recover when it's revived later.
+    /// Blocks for up to about a second; call it off the main thread.
+    @discardableResult
+    public static func select(_ device: AudioDevice) -> Bool {
+        let playing = !device.isDisplayAudio || revive(device)
+        return (current() == device || setCurrent(device)) && playing
     }
 
     /// HDMI/DisplayPort audio sometimes gets stuck: the device is listed and can be selected,
     /// but it refuses to start (kAudioHardwareNotRunningError), so apps play silence and
     /// videos freeze waiting for the audio clock. Switching to another output and back doesn't
     /// help; changing the device's sample rate and back makes the driver set the link up again.
-    /// Returns whether the device processes audio afterwards. Blocks for up to ~2 s.
+    /// Returns whether the device processes audio afterwards. Blocks for up to `timeout` seconds.
     @discardableResult
-    public static func revive(_ device: AudioDevice) -> Bool {
+    public static func revive(_ device: AudioDevice, timeout: TimeInterval = 3) -> Bool {
         if isProcessing(device) { return true }
         guard let rate = nominalRate(device),
               let other = availableRates(device).first(where: { $0 != rate }) else { return false }
         setRate(device, other)
-        usleep(500_000) // tuning knob: the driver needs a moment to re-train the link
         setRate(device, rate)
-        usleep(800_000)
-        return isProcessing(device)
+        // The driver re-trains the link (0.6–0.8 s measured on LG UltraFine); poll rather than
+        // guess, so sound starts as soon as the device does.
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if isProcessing(device, timeout: 0.15) { return true }
+            usleep(20_000)
+        }
+        return false
     }
 
     /// Whether the device actually runs: starts a silent IO callback and waits for the first cycle.
     public static func isProcessing(_ device: AudioDevice, timeout: TimeInterval = 0.3) -> Bool {
         let firstCycle = DispatchSemaphore(value: 0)
+        let checked = DispatchSemaphore(value: 0)
         var signaled = false // only touched on the IO thread
         var procID: AudioDeviceIOProcID?
         guard AudioDeviceCreateIOProcIDWithBlock(&procID, device.id, nil, { _, _, _, _, _ in
             if !signaled { signaled = true; firstCycle.signal() }
         }) == noErr, let procID else { return false }
-        defer { AudioDeviceDestroyIOProcID(device.id, procID) }
-        guard AudioDeviceStart(device.id, procID) == noErr else { return false }
-        defer { AudioDeviceStop(device.id, procID) }
-        return firstCycle.wait(timeout: .now() + timeout) == .success
+        // On a stuck device AudioDeviceStart can block for ~10 s before failing, so start it on
+        // another thread and give up after `timeout`; that thread cleans up when Start returns.
+        DispatchQueue.global().async {
+            let started = AudioDeviceStart(device.id, procID) == noErr
+            checked.wait()
+            if started { AudioDeviceStop(device.id, procID) }
+            AudioDeviceDestroyIOProcID(device.id, procID)
+        }
+        let running = firstCycle.wait(timeout: .now() + timeout) == .success
+        checked.signal()
+        return running
     }
 
     private static func nominalRate(_ device: AudioDevice) -> Float64? {
