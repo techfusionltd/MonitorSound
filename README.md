@@ -19,7 +19,21 @@ A small macOS menu bar app for monitor speakers on Apple Silicon Macs.
 
 ## Install
 
-Build from source (needs Xcode or the Xcode command line tools):
+### From a release
+
+1. Download `MonitorSound-<version>.zip` from the
+   [latest release](https://github.com/techfusionltd/MonitorSound/releases/latest).
+2. Unzip it and move `MonitorSound.app` to `/Applications`.
+3. The app isn't notarized, so macOS blocks it the first time. Right-click the app and choose
+   **Open**, or run:
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/MonitorSound.app
+   ```
+
+### From source
+
+Needs Xcode or the Xcode command line tools:
 
 ```bash
 git clone https://github.com/techfusionltd/MonitorSound.git
@@ -28,7 +42,7 @@ scripts/build-app.sh --install
 open /Applications/MonitorSound.app
 ```
 
-The build is ad-hoc signed. Turn on **Launch at Login** from the app's menu to keep it running.
+Either way, turn on **Launch at Login** from the app's menu to keep it running.
 
 ## Using it
 
