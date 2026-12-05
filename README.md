@@ -1,5 +1,8 @@
 # MonitorSound
 
+<img width="344" height="360" alt="Snapzy_clipboard_B9D2FEC8-9355-4F92-B6B5-84A54014307A" src="https://github.com/user-attachments/assets/73dfb6bc-6b01-40f9-88a7-c6e7a4113c28" />
+
+
 A small macOS menu bar app for monitor speakers on Apple Silicon Macs.
 
 - **Pick the audio output** from a list that shows how each device is connected (Built-in, HDMI,
@@ -126,3 +129,6 @@ Sources:
 ## License
 
 [MIT](LICENSE)
+
+## Copyright
+Copyright © 2026 [Techfusion Company Limited](https://tf.io.vn)
