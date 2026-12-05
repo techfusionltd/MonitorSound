@@ -22,7 +22,7 @@ A small macOS menu bar app for monitor speakers on Apple Silicon Macs.
 Build from source (needs Xcode or the Xcode command line tools):
 
 ```bash
-git clone https://github.com/<owner>/MonitorSound.git
+git clone https://github.com/techfusionltd/MonitorSound.git
 cd MonitorSound
 scripts/build-app.sh --install
 open /Applications/MonitorSound.app
