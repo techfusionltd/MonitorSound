@@ -57,9 +57,8 @@ public enum AudioOutput {
         return AudioObjectSetPropertyData(system, &addr, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &id) == noErr
     }
 
-    /// Makes the device with `uid` the output again and, for HDMI/DisplayPort, re-opens its
-    /// stream by switching to another output for a moment first (the manual fix for silent
-    /// display audio). Waits up to `timeout` seconds for the device to reappear after wake.
+    /// Makes the device with `uid` the output again (waiting up to `timeout` seconds for it to
+    /// reappear after wake) and revives it if it's HDMI/DisplayPort audio that got stuck.
     /// Blocks; call it off the main thread.
     @discardableResult
     public static func restore(uid: String, timeout: TimeInterval = 20) -> Bool {
@@ -70,17 +69,59 @@ public enum AudioOutput {
             target = allOutputs().first { $0.uid == uid }
         }
         guard let target else { return false }
-        guard target.isDisplayAudio else { return current() == target || setCurrent(target) }
+        if current() != target, !setCurrent(target) { return false }
+        return !target.isDisplayAudio || revive(target)
+    }
 
-        let outputs = allOutputs()
-        if let detour = outputs.first(where: { $0.transport == kAudioDeviceTransportTypeBuiltIn && $0 != target })
-            ?? outputs.first(where: { $0 != target }) {
-            setCurrent(detour)
-            usleep(300_000)
-        }
-        // The device may have been re-created with a new ID, so look it up again by UID.
-        guard let fresh = allOutputs().first(where: { $0.uid == uid }) else { return false }
-        return setCurrent(fresh)
+    /// HDMI/DisplayPort audio sometimes gets stuck: the device is listed and can be selected,
+    /// but it refuses to start (kAudioHardwareNotRunningError), so apps play silence and
+    /// videos freeze waiting for the audio clock. Switching to another output and back doesn't
+    /// help; changing the device's sample rate and back makes the driver set the link up again.
+    /// Returns whether the device processes audio afterwards. Blocks for up to ~2 s.
+    @discardableResult
+    public static func revive(_ device: AudioDevice) -> Bool {
+        if isProcessing(device) { return true }
+        guard let rate = nominalRate(device),
+              let other = availableRates(device).first(where: { $0 != rate }) else { return false }
+        setRate(device, other)
+        usleep(500_000) // tuning knob: the driver needs a moment to re-train the link
+        setRate(device, rate)
+        usleep(800_000)
+        return isProcessing(device)
+    }
+
+    /// Whether the device actually runs: starts a silent IO callback and waits for the first cycle.
+    public static func isProcessing(_ device: AudioDevice, timeout: TimeInterval = 0.3) -> Bool {
+        let firstCycle = DispatchSemaphore(value: 0)
+        var signaled = false // only touched on the IO thread
+        var procID: AudioDeviceIOProcID?
+        guard AudioDeviceCreateIOProcIDWithBlock(&procID, device.id, nil, { _, _, _, _, _ in
+            if !signaled { signaled = true; firstCycle.signal() }
+        }) == noErr, let procID else { return false }
+        defer { AudioDeviceDestroyIOProcID(device.id, procID) }
+        guard AudioDeviceStart(device.id, procID) == noErr else { return false }
+        defer { AudioDeviceStop(device.id, procID) }
+        return firstCycle.wait(timeout: .now() + timeout) == .success
+    }
+
+    private static func nominalRate(_ device: AudioDevice) -> Float64? {
+        var rate: Float64 = 0
+        return get(device.id, kAudioDevicePropertyNominalSampleRate, &rate) ? rate : nil
+    }
+
+    private static func availableRates(_ device: AudioDevice) -> [Float64] {
+        var addr = address(kAudioDevicePropertyAvailableNominalSampleRates)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device.id, &addr, 0, nil, &size) == noErr else { return [] }
+        var ranges = [AudioValueRange](repeating: AudioValueRange(), count: Int(size) / MemoryLayout<AudioValueRange>.size)
+        guard AudioObjectGetPropertyData(device.id, &addr, 0, nil, &size, &ranges) == noErr else { return [] }
+        return ranges.map(\.mMinimum)
+    }
+
+    private static func setRate(_ device: AudioDevice, _ rate: Float64) {
+        var addr = address(kAudioDevicePropertyNominalSampleRate)
+        var rate = rate
+        AudioObjectSetPropertyData(device.id, &addr, 0, nil, UInt32(MemoryLayout<Float64>.size), &rate)
     }
 
     /// Calls `handler` on the main queue whenever the default output changes.

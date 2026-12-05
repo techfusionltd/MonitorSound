@@ -4,7 +4,7 @@ import MonitorSoundCore
 // Command-line helpers for troubleshooting without the menu:
 //   MonitorSound --list                   audio outputs, plus monitors and their DDC volume
 //   MonitorSound --set-volume <serial> N  set a monitor's speaker volume over DDC
-//   MonitorSound --reconnect              re-open the current audio output
+//   MonitorSound --check                  check the current output plays; revive it if stuck
 let args = CommandLine.arguments
 if args.contains("--list") {
     let current = AudioOutput.current()
@@ -28,13 +28,14 @@ if let i = args.firstIndex(of: "--set-volume"), i + 2 < args.count, let value = 
     }
     exit(monitor.write(DDCPacket.VCP.volume, value) ? 0 : 1)
 }
-if args.contains("--reconnect") {
-    guard let current = AudioOutput.current(), AudioOutput.restore(uid: current.uid, timeout: 0) else {
-        print("Nothing to reconnect.")
-        exit(1)
-    }
-    print("Reconnected \(current.name) (\(current.connection)).")
-    exit(0)
+if args.contains("--check") {
+    guard let current = AudioOutput.current() else { print("No audio output."); exit(1) }
+    let label = "\(current.name) (\(current.connection))"
+    if AudioOutput.isProcessing(current) { print("\(label) is playing normally."); exit(0) }
+    print("\(label) is stuck; reviving…")
+    let ok = AudioOutput.revive(current)
+    print(ok ? "Revived." : "Still stuck.")
+    exit(ok ? 0 : 1)
 }
 
 let app = NSApplication.shared

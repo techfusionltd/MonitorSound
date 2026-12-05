@@ -7,9 +7,9 @@ A small macOS menu bar app for monitor speakers on Apple Silicon Macs.
 - **Change the volume of the selected output.** macOS greys out the volume for HDMI and
   DisplayPort speakers; MonitorSound sets the monitor's own speaker volume over DDC/CI instead.
   Other outputs use the normal macOS volume.
-- **Fix silent audio after sleep.** HDMI/DisplayPort audio often comes back silent after the Mac
-  or the displays wake, until you switch outputs back and forth. MonitorSound does that switch
-  for you and returns to the output you last chose.
+- **Fix silent monitor audio.** HDMI/DisplayPort audio sometimes gets stuck: you switch to a
+  monitor (or the Mac wakes) and there's no sound, and videos freeze. MonitorSound detects the
+  stuck output and revives it, and after wake it returns to the output you last chose.
 
 ## Requirements
 
@@ -34,13 +34,14 @@ The build is ad-hoc signed. Turn on **Launch at Login** from the app's menu to k
 
 Click the speaker icon in the menu bar:
 
-- **Output** lists every output with its connection type; click one to switch to it.
-- **Volume** controls the selected output. For monitor speakers the slider talks to the monitor;
-  if the monitor doesn't answer DDC, the header says so.
-- **Reconnect Audio Now** re-opens the current output if it has gone silent.
-- **Restore Output After Wake** (on by default) re-opens HDMI/DisplayPort audio after wake and
-  switches back to the output you last chose, even if macOS moved to another one while the
-  displays were asleep.
+- **Sound** controls the selected output's volume. For monitor speakers the slider talks to the
+  monitor; if the monitor doesn't answer DDC, a note under the slider says so.
+- **Output** lists every output with its connection type; click one to switch to it. Whenever a
+  monitor becomes the output (from here, System Settings or the Sound menu), MonitorSound checks
+  that it actually plays and revives it if it's stuck. Clicking the current monitor again does
+  the same check.
+- **Restore Output After Wake** (on by default) switches back to the output you last chose after
+  wake, even if macOS moved to another one while the displays were asleep.
 
 You can hide the macOS Sound menu (System Settings → Control Center → Sound) and use this instead.
 
@@ -51,10 +52,11 @@ The app binary has a few helpers for troubleshooting:
 ```bash
 /Applications/MonitorSound.app/Contents/MacOS/MonitorSound --list
 /Applications/MonitorSound.app/Contents/MacOS/MonitorSound --set-volume <serial> 30
-/Applications/MonitorSound.app/Contents/MacOS/MonitorSound --reconnect
+/Applications/MonitorSound.app/Contents/MacOS/MonitorSound --check
 ```
 
 `--list` shows the audio outputs, the monitors found over DDC, their serials and current volume.
+`--check` tells you whether the current output is playing and revives it if it's stuck.
 
 ## How it works
 
@@ -64,9 +66,15 @@ The app binary has a few helpers for troubleshooting:
 - **DDC on Apple Silicon** goes through the private `IOAVService` I2C calls on each external
   `DCPAVServiceProxy`. On M1 Pro/Max MacBook Pros the built-in HDMI port sits behind an MCDP29xx
   bridge that forwards DDC on I2C address `0xB7` instead of `0x37`.
-- **Wake fix.** After a wake, MonitorSound waits for the display link, switches to another output
-  for 0.3 s and back. Output changes macOS makes while the displays are asleep, or because a
-  device disappeared, are not treated as your choice.
+- **Stuck display audio.** A stuck HDMI/DisplayPort output is still listed and selectable, but
+  macOS can't start it (`kAudioHardwareNotRunningError`), so apps play into nothing and videos
+  wait forever for the audio clock. Switching to another output and back doesn't fix it.
+  MonitorSound checks the output by starting a silent audio callback; if no audio cycle arrives,
+  it changes the device's sample rate and back (48 kHz → 44.1 kHz → 48 kHz), which makes the
+  driver set the link up again.
+- **After wake**, MonitorSound waits for the display link, returns to the output you last chose
+  and runs the same check. Output changes macOS makes while the displays are asleep, or because
+  a device disappeared, are not treated as your choice.
 
 ## Troubleshooting
 
