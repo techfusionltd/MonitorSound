@@ -167,7 +167,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let uid = sender.representedObject as? String,
               let device = AudioOutput.allOutputs().first(where: { $0.uid == uid }) else { return }
         lastChosenUID = uid
-        AudioOutput.setCurrent(device)
+        guard device.isDisplayAudio else {
+            AudioOutput.setCurrent(device)
+            return
+        }
+        // Switching straight to HDMI/DisplayPort audio (for example from one monitor to the
+        // other) often leaves the new stream silent; go through another output first.
+        DispatchQueue.global().async {
+            AudioOutput.restore(uid: uid, timeout: 0)
+            DispatchQueue.main.async { self.lastChosenUID = uid } // the detour was recorded as a choice
+        }
     }
 
     @objc private func reconnectNow() {

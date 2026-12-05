@@ -65,7 +65,7 @@ The app binary has a few helpers for troubleshooting:
   `DCPAVServiceProxy`. On M1 Pro/Max MacBook Pros the built-in HDMI port sits behind an MCDP29xx
   bridge that forwards DDC on I2C address `0xB7` instead of `0x37`.
 - **Wake fix.** After a wake, MonitorSound waits for the display link, switches to another output
-  for 0.3 s and back. Output changes macOS makes while the displays are asleep, or because a
+  for half a second and back. Output changes macOS makes while the displays are asleep, or because a
   device disappeared, are not treated as your choice.
 
 ## Troubleshooting
