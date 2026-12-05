@@ -66,7 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(Self.sectionHeader("Output"))
-        for device in AudioOutput.allOutputs() {
+        let outputs = AudioOutput.allOutputs()
+        // Get the other monitors ready while the menu is open, so the one you pick plays at once.
+        for device in outputs where device.isDisplayAudio && device != current {
+            reviveIfNeeded(device)
+        }
+        for device in outputs {
             let item = NSMenuItem(title: device.name, action: #selector(selectOutput(_:)), keyEquivalent: "")
             item.image = NSImage(systemSymbolName: Self.symbolName(for: device), accessibilityDescription: nil)
             if #available(macOS 14.4, *) {
@@ -209,9 +214,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showVolume(for: current)
         guard !sleeping, let current, current.uid != previous else { return }
         reviveIfNeeded(current) // covers switches made here, in System Settings or the Sound menu
-        let new = current.uid
-        let previousStillThere = previous.map { uid in AudioOutput.allOutputs().contains { $0.uid == uid } } ?? true
-        if previousStillThere { lastChosenUID = new }
+        let previousDevice = previous.flatMap { uid in AudioOutput.allOutputs().first { $0.uid == uid } }
+        if previous == nil || previousDevice != nil { lastChosenUID = current.uid }
+        // A monitor tends to get stuck once you switch away from it; fix it now so it plays
+        // straight away next time.
+        if let previousDevice, previousDevice.isDisplayAudio {
+            audioQueue.asyncAfter(deadline: .now() + 1) { AudioOutput.revive(previousDevice) }
+        }
     }
 
     @objc private func willSleep() {

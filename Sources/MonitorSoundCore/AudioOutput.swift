@@ -77,17 +77,22 @@ public enum AudioOutput {
     /// but it refuses to start (kAudioHardwareNotRunningError), so apps play silence and
     /// videos freeze waiting for the audio clock. Switching to another output and back doesn't
     /// help; changing the device's sample rate and back makes the driver set the link up again.
-    /// Returns whether the device processes audio afterwards. Blocks for up to ~2 s.
+    /// Returns whether the device processes audio afterwards. Blocks for up to `timeout` seconds.
     @discardableResult
-    public static func revive(_ device: AudioDevice) -> Bool {
+    public static func revive(_ device: AudioDevice, timeout: TimeInterval = 3) -> Bool {
         if isProcessing(device) { return true }
         guard let rate = nominalRate(device),
               let other = availableRates(device).first(where: { $0 != rate }) else { return false }
         setRate(device, other)
-        usleep(500_000) // tuning knob: the driver needs a moment to re-train the link
         setRate(device, rate)
-        usleep(800_000)
-        return isProcessing(device)
+        // The driver re-trains the link (0.6–0.8 s measured on LG UltraFine); poll rather than
+        // guess, so sound starts as soon as the device does.
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if isProcessing(device, timeout: 0.15) { return true }
+            usleep(20_000)
+        }
+        return false
     }
 
     /// Whether the device actually runs: starts a silent IO callback and waits for the first cycle.
