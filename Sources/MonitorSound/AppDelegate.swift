@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
     private let ddcQueue = DispatchQueue(label: "MonitorSound.ddc") // all I2C traffic goes through here
+    private let audioQueue = DispatchQueue(label: "MonitorSound.audio") // output switching and revives
     private lazy var volume = VolumeSection(ddcQueue: ddcQueue)
     private var monitors: [ExternalMonitor] = []
 
@@ -81,7 +82,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        addItem("Reconnect Audio Now", #selector(reconnectNow))
         addItem("Restore Output After Wake", #selector(toggleRestoreAfterWake)).state = restoreAfterWake ? .on : .off
         addItem("Launch at Login", #selector(toggleLaunchAtLogin)).state =
             SMAppService.mainApp.status == .enabled ? .on : .off
@@ -167,21 +167,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let uid = sender.representedObject as? String,
               let device = AudioOutput.allOutputs().first(where: { $0.uid == uid }) else { return }
         lastChosenUID = uid
-        guard device.isDisplayAudio else {
-            AudioOutput.setCurrent(device)
-            return
-        }
-        // Switching straight to HDMI/DisplayPort audio (for example from one monitor to the
-        // other) often leaves the new stream silent; go through another output first.
-        DispatchQueue.global().async {
-            AudioOutput.restore(uid: uid, timeout: 0)
-            DispatchQueue.main.async { self.lastChosenUID = uid } // the detour was recorded as a choice
+        if AudioOutput.current() == device {
+            reviveIfNeeded(device) // re-picking a silent output should fix it too
+        } else {
+            AudioOutput.setCurrent(device) // outputChanged() revives it
         }
     }
 
-    @objc private func reconnectNow() {
-        guard let uid = AudioOutput.current()?.uid ?? lastChosenUID else { return }
-        DispatchQueue.global().async { AudioOutput.restore(uid: uid, timeout: 0) }
+    /// Display audio can be selected yet stuck silent; check it and kick it if so.
+    private func reviveIfNeeded(_ device: AudioDevice) {
+        guard device.isDisplayAudio else { return }
+        audioQueue.async { AudioOutput.revive(device) }
     }
 
     @objc private func toggleRestoreAfterWake(_ sender: NSMenuItem) {
@@ -211,7 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let current = AudioOutput.current()
         currentUID = current?.uid
         showVolume(for: current)
-        guard !sleeping, let new = currentUID, new != previous else { return }
+        guard !sleeping, let current, current.uid != previous else { return }
+        reviveIfNeeded(current) // covers switches made here, in System Settings or the Sound menu
+        let new = current.uid
         let previousStillThere = previous.map { uid in AudioOutput.allOutputs().contains { $0.uid == uid } } ?? true
         if previousStillThere { lastChosenUID = new }
     }
@@ -230,9 +228,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.rediscoverMonitors()
             guard self.restoreAfterWake, let uid = self.lastChosenUID else {
                 self.sleeping = false
+                if let current = AudioOutput.current() { self.reviveIfNeeded(current) }
                 return
             }
-            DispatchQueue.global().async {
+            self.audioQueue.async {
                 AudioOutput.restore(uid: uid)
                 DispatchQueue.main.async {
                     self.currentUID = AudioOutput.current()?.uid
