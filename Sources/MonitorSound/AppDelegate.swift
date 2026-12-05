@@ -1,4 +1,5 @@
 import Cocoa
+import CoreAudio
 import MonitorSoundCore
 import ServiceManagement
 
@@ -31,7 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        statusItem.button?.image = NSImage(systemSymbolName: "hifispeaker", accessibilityDescription: "MonitorSound")
+        updateStatusIcon(level: nil, muted: false)
+        volume.onLevelChange = { [weak self] level, muted in self?.updateStatusIcon(level: level, muted: muted) }
         menu.delegate = self
         statusItem.menu = menu
 
@@ -57,21 +59,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let current = AudioOutput.current()
 
-        let outputHeader = NSMenuItem(title: "Output", action: nil, keyEquivalent: "")
-        outputHeader.isEnabled = false
-        menu.addItem(outputHeader)
+        menu.addItem(Self.sectionHeader("Sound"))
+        showVolume(for: current)
+        menu.addItem(volume.item)
+
+        menu.addItem(.separator())
+        menu.addItem(Self.sectionHeader("Output"))
         for device in AudioOutput.allOutputs() {
             let item = NSMenuItem(title: device.name, action: #selector(selectOutput(_:)), keyEquivalent: "")
-            item.attributedTitle = Self.twoColumnTitle(device.name, device.connection)
+            item.image = NSImage(systemSymbolName: Self.symbolName(for: device), accessibilityDescription: nil)
+            if #available(macOS 14.4, *) {
+                item.subtitle = device.connection
+            } else {
+                item.attributedTitle = Self.twoColumnTitle(device.name, device.connection)
+            }
+            item.setAccessibilityLabel("\(device.name), \(device.connection)")
             item.representedObject = device.uid
             item.state = device == current ? .on : .off
             item.target = self
             menu.addItem(item)
         }
-
-        menu.addItem(.separator())
-        volume.show(current, monitor: current.flatMap(monitor(for:)))
-        volume.items.forEach(menu.addItem)
 
         menu.addItem(.separator())
         addItem("Reconnect Audio Now", #selector(reconnectNow))
@@ -82,7 +89,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "Quit MonitorSound", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
-    /// "LG ULTRAFINE        HDMI", with the connection right-aligned and dimmed.
+    private static func sectionHeader(_ title: String) -> NSMenuItem {
+        if #available(macOS 14, *) { return .sectionHeader(title: title) }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    private static func symbolName(for device: AudioDevice) -> String {
+        switch device.transport {
+        case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
+        case kAudioDeviceTransportTypeBuiltIn: return "laptopcomputer"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return "headphones"
+        case kAudioDeviceTransportTypeAirPlay: return "airplayaudio"
+        default: return "hifispeaker"
+        }
+    }
+
+    /// Menu bar icon follows the selected output's volume, like the macOS Sound icon.
+    private func updateStatusIcon(level: Double?, muted: Bool) {
+        let image: NSImage?
+        if muted {
+            image = NSImage(systemSymbolName: "speaker.slash.fill", accessibilityDescription: "MonitorSound, muted")
+        } else if let level {
+            image = NSImage(systemSymbolName: "speaker.wave.3.fill", variableValue: level,
+                            accessibilityDescription: "MonitorSound, volume \(Int(level * 100))%")
+        } else {
+            image = NSImage(systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: "MonitorSound")
+        }
+        image?.isTemplate = true
+        statusItem.button?.image = image
+    }
+
+    private func showVolume(for device: AudioDevice?) {
+        volume.show(device, monitor: device.flatMap(monitor(for:)))
+    }
+
+    /// "LG ULTRAFINE        HDMI", with the connection right-aligned and dimmed (before macOS 14.4).
     private static func twoColumnTitle(_ name: String, _ connection: String) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.tabStops = [NSTextTab(textAlignment: .right, location: 260)]
@@ -111,7 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func rediscoverMonitors() {
         ddcQueue.async {
             let found = ExternalMonitor.discover()
-            DispatchQueue.main.async { self.monitors = found }
+            DispatchQueue.main.async {
+                self.monitors = found
+                self.showVolume(for: AudioOutput.current()) // refresh the menu bar icon
+            }
         }
     }
 
@@ -153,7 +199,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// user's choice, unless macOS made them because the previous device went away.
     private func outputChanged() {
         let previous = currentUID
-        currentUID = AudioOutput.current()?.uid
+        let current = AudioOutput.current()
+        currentUID = current?.uid
+        showVolume(for: current)
         guard !sleeping, let new = currentUID, new != previous else { return }
         let previousStillThere = previous.map { uid in AudioOutput.allOutputs().contains { $0.uid == uid } } ?? true
         if previousStillThere { lastChosenUID = new }

@@ -1,8 +1,9 @@
 import Cocoa
 import MonitorSoundCore
 
-/// Volume slider and mute toggle for the selected output. Monitor speakers on HDMI/DisplayPort
-/// are driven over DDC/CI; anything macOS can control itself uses Core Audio.
+/// Control Center–style volume row for the selected output: a mute button, a slider and a
+/// loud-speaker glyph, with a caption when the output can't be controlled. Monitor speakers on
+/// HDMI/DisplayPort are driven over DDC/CI; anything macOS can control itself uses Core Audio.
 final class VolumeSection: NSObject {
     private enum Backend {
         case ddc(ExternalMonitor)
@@ -10,47 +11,57 @@ final class VolumeSection: NSObject {
         case none
     }
 
-    let items: [NSMenuItem]
+    let item = NSMenuItem()
+    /// Called with the volume as 0...1 (nil when unknown) and the mute state.
+    var onLevelChange: ((Double?, Bool) -> Void)?
 
-    private let header = NSMenuItem(title: "Volume", action: nil, keyEquivalent: "")
+    private static let width: CGFloat = 300
+    private let container = NSView()
+    private let muteButton = NSButton()
     private let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
-    private let valueLabel = NSTextField(labelWithString: "")
-    private let muteItem = NSMenuItem(title: "Mute", action: nil, keyEquivalent: "")
+    private let loudIcon = NSImageView()
+    private let caption = NSTextField(labelWithString: "")
     private let ddcQueue: DispatchQueue
     private var backend = Backend.none
+    private var muted = false
     private var generation = 0 // ignores late reads from a previous selection
     private var pendingValue: Int?
 
     init(ddcQueue: DispatchQueue) {
         self.ddcQueue = ddcQueue
-        header.isEnabled = false
-
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 30))
-        slider.frame = NSRect(x: 20, y: 4, width: 210, height: 22)
-        slider.isContinuous = true
-        valueLabel.frame = NSRect(x: 236, y: 7, width: 36, height: 16)
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        valueLabel.textColor = .secondaryLabelColor
-        container.addSubview(slider)
-        container.addSubview(valueLabel)
-        let sliderItem = NSMenuItem()
-        sliderItem.view = container
-        items = [header, sliderItem, muteItem]
         super.init()
 
+        muteButton.isBordered = false
+        muteButton.imagePosition = .imageOnly
+        muteButton.contentTintColor = .secondaryLabelColor
+        muteButton.target = self
+        muteButton.action = #selector(toggleMute)
+        muteButton.setAccessibilityLabel("Mute")
+
+        slider.isContinuous = true
         slider.target = self
         slider.action = #selector(sliderMoved)
         slider.setAccessibilityLabel("Output volume")
-        muteItem.target = self
-        muteItem.action = #selector(toggleMute)
+
+        loudIcon.image = Self.symbol("speaker.wave.3.fill")
+        loudIcon.contentTintColor = .secondaryLabelColor
+
+        caption.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        caption.textColor = .secondaryLabelColor
+        caption.lineBreakMode = .byTruncatingTail
+
+        [muteButton, slider, loudIcon, caption].forEach(container.addSubview)
+        item.view = container
+        layout(caption: nil)
+        updateMuteButton()
     }
 
     /// Points the controls at `device` and loads its current volume.
     func show(_ device: AudioDevice?, monitor: ExternalMonitor?) {
         generation += 1
         pendingValue = nil
-        setControls(enabled: false, title: device.map { "Volume · \($0.name) (\($0.connection))" } ?? "Volume")
-        guard let device else { backend = .none; return }
+        setEnabled(false)
+        guard let device else { return unavailable(nil) }
 
         if device.isDisplayAudio, let monitor {
             backend = .ddc(monitor)
@@ -61,7 +72,7 @@ final class VolumeSection: NSObject {
                 DispatchQueue.main.async {
                     guard let self, token == self.generation else { return }
                     guard let volume else {
-                        return self.setControls(enabled: false, title: "\(device.name) (\(device.connection)): no DDC response")
+                        return self.unavailable("No DDC response. Turn on DDC/CI in the monitor's menu.")
                     }
                     self.load(value: volume.current, max: volume.max, muted: mute.map { $0.current == 1 })
                 }
@@ -70,45 +81,80 @@ final class VolumeSection: NSObject {
             backend = .system(device)
             load(value: Int((volume * 100).rounded()), max: 100, muted: AudioOutput.isMuted(device))
         } else {
-            backend = .none
-            setControls(enabled: false, title: "\(device.name): use the device's own volume")
+            unavailable("Use the volume control on \(device.name).")
         }
     }
 
     private func load(value: Int, max: Int, muted: Bool?) {
         slider.maxValue = Double(Swift.max(max, 1))
         slider.integerValue = value
-        valueLabel.stringValue = "\(value)"
-        muteItem.state = muted == true ? .on : .off
-        muteItem.isHidden = muted == nil
-        slider.isEnabled = true
-        muteItem.isEnabled = true
+        self.muted = muted ?? false
+        layout(caption: nil)
+        setEnabled(true)
+        muteButton.isEnabled = muted != nil // monitor has no DDC mute
+        updateMuteButton()
+        reportLevel()
     }
 
-    private func setControls(enabled: Bool, title: String) {
-        header.title = title
+    private func unavailable(_ message: String?) {
+        backend = .none
+        slider.integerValue = 0
+        muted = false
+        updateMuteButton()
+        layout(caption: message)
+        onLevelChange?(nil, false)
+    }
+
+    private func setEnabled(_ enabled: Bool) {
         slider.isEnabled = enabled
-        muteItem.isEnabled = enabled
-        if !enabled { valueLabel.stringValue = "" }
+        muteButton.isEnabled = enabled
+    }
+
+    private func layout(caption message: String?) {
+        let captionHeight: CGFloat = message == nil ? 0 : 18
+        container.frame = NSRect(x: 0, y: 0, width: Self.width, height: 32 + captionHeight)
+        let rowY = captionHeight + 5
+        muteButton.frame = NSRect(x: 16, y: rowY, width: 22, height: 22)
+        slider.frame = NSRect(x: 44, y: rowY, width: Self.width - 44 - 46, height: 22)
+        loudIcon.frame = NSRect(x: Self.width - 40, y: rowY, width: 24, height: 22)
+        caption.isHidden = message == nil
+        caption.stringValue = message ?? ""
+        caption.frame = NSRect(x: 18, y: 4, width: Self.width - 36, height: 16)
+    }
+
+    private func updateMuteButton() {
+        muteButton.image = Self.symbol(muted ? "speaker.slash.fill" : "speaker.fill")
+        muteButton.setAccessibilityLabel(muted ? "Unmute" : "Mute")
+    }
+
+    private func reportLevel() {
+        onLevelChange?(slider.doubleValue / slider.maxValue, muted)
+    }
+
+    private static func symbol(_ name: String) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
     }
 
     @objc private func sliderMoved() {
-        valueLabel.stringValue = "\(slider.integerValue)"
         switch backend {
         case let .ddc(monitor): sendDDCVolume(slider.integerValue, to: monitor)
         case let .system(device): AudioOutput.setVolume(device, Float(slider.integerValue) / 100)
         case .none: break
         }
+        reportLevel()
     }
 
     @objc private func toggleMute() {
-        let mute = muteItem.state == .off
-        muteItem.state = mute ? .on : .off
+        muted.toggle()
+        let mute = muted
         switch backend {
         case let .ddc(monitor): ddcQueue.async { monitor.write(DDCPacket.VCP.mute, mute ? 1 : 2) }
         case let .system(device): AudioOutput.setMuted(device, mute)
         case .none: break
         }
+        updateMuteButton()
+        reportLevel()
     }
 
     /// DDC writes are slow, so slider drags are coalesced: only the latest value is sent
