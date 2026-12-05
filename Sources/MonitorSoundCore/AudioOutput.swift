@@ -76,7 +76,7 @@ public enum AudioOutput {
         if let detour = outputs.first(where: { $0.transport == kAudioDeviceTransportTypeBuiltIn && $0 != target })
             ?? outputs.first(where: { $0 != target }) {
             setCurrent(detour)
-            usleep(300_000)
+            usleep(500_000) // tuning knob: shorter can leave the stream silent on some monitors
         }
         // The device may have been re-created with a new ID, so look it up again by UID.
         guard let fresh = allOutputs().first(where: { $0.uid == uid }) else { return false }
