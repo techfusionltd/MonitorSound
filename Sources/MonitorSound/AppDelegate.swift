@@ -1,0 +1,189 @@
+import Cocoa
+import MonitorSoundCore
+import ServiceManagement
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private enum Key {
+        static let lastChosenOutput = "LastChosenOutputUID"
+        static let restoreAfterWake = "RestoreAfterWake"
+    }
+
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let menu = NSMenu()
+    private let ddcQueue = DispatchQueue(label: "MonitorSound.ddc") // all I2C traffic goes through here
+    private lazy var volume = VolumeSection(ddcQueue: ddcQueue)
+    private var monitors: [ExternalMonitor] = []
+
+    private var currentUID: String?
+    /// True from sleep until the post-wake restore finishes: output changes in that window are
+    /// macOS reacting to displays going away, not the user's choice.
+    private var sleeping = false
+    private var wakeWork: DispatchWorkItem?
+
+    private var lastChosenUID: String? {
+        get { UserDefaults.standard.string(forKey: Key.lastChosenOutput) }
+        set { UserDefaults.standard.set(newValue, forKey: Key.lastChosenOutput) }
+    }
+
+    private var restoreAfterWake: Bool {
+        get { UserDefaults.standard.object(forKey: Key.restoreAfterWake) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Key.restoreAfterWake) }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem.button?.image = NSImage(systemSymbolName: "hifispeaker", accessibilityDescription: "MonitorSound")
+        menu.delegate = self
+        statusItem.menu = menu
+
+        currentUID = AudioOutput.current()?.uid
+        if lastChosenUID == nil { lastChosenUID = currentUID }
+        AudioOutput.observeCurrent { [weak self] in self?.outputChanged() }
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            workspace.addObserver(self, selector: #selector(willSleep), name: name, object: nil)
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            workspace.addObserver(self, selector: #selector(didWake), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(rediscoverMonitors),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        rediscoverMonitors()
+    }
+
+    // MARK: Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let current = AudioOutput.current()
+
+        let outputHeader = NSMenuItem(title: "Output", action: nil, keyEquivalent: "")
+        outputHeader.isEnabled = false
+        menu.addItem(outputHeader)
+        for device in AudioOutput.allOutputs() {
+            let item = NSMenuItem(title: device.name, action: #selector(selectOutput(_:)), keyEquivalent: "")
+            item.attributedTitle = Self.twoColumnTitle(device.name, device.connection)
+            item.representedObject = device.uid
+            item.state = device == current ? .on : .off
+            item.target = self
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        volume.show(current, monitor: current.flatMap(monitor(for:)))
+        volume.items.forEach(menu.addItem)
+
+        menu.addItem(.separator())
+        addItem("Reconnect Audio Now", #selector(reconnectNow))
+        addItem("Restore Output After Wake", #selector(toggleRestoreAfterWake)).state = restoreAfterWake ? .on : .off
+        addItem("Launch at Login", #selector(toggleLaunchAtLogin)).state =
+            SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit MonitorSound", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    /// "LG ULTRAFINE        HDMI", with the connection right-aligned and dimmed.
+    private static func twoColumnTitle(_ name: String, _ connection: String) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.tabStops = [NSTextTab(textAlignment: .right, location: 260)]
+        let title = NSMutableAttributedString(string: "\(name)\t", attributes: [.paragraphStyle: style, .font: NSFont.menuFont(ofSize: 0)])
+        title.append(NSAttributedString(string: connection, attributes: [
+            .paragraphStyle: style,
+            .font: NSFont.menuFont(ofSize: 0),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]))
+        return title
+    }
+
+    @discardableResult
+    private func addItem(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return item
+    }
+
+    private func monitor(for device: AudioDevice) -> ExternalMonitor? {
+        // macOS gives a monitor's audio device the same UID as the display's EDID UUID.
+        monitors.first { $0.edidUUID == device.uid }
+    }
+
+    @objc private func rediscoverMonitors() {
+        ddcQueue.async {
+            let found = ExternalMonitor.discover()
+            DispatchQueue.main.async { self.monitors = found }
+        }
+    }
+
+    // MARK: Actions
+
+    @objc private func selectOutput(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String,
+              let device = AudioOutput.allOutputs().first(where: { $0.uid == uid }) else { return }
+        lastChosenUID = uid
+        AudioOutput.setCurrent(device)
+    }
+
+    @objc private func reconnectNow() {
+        guard let uid = AudioOutput.current()?.uid ?? lastChosenUID else { return }
+        DispatchQueue.global().async { AudioOutput.restore(uid: uid, timeout: 0) }
+    }
+
+    @objc private func toggleRestoreAfterWake(_ sender: NSMenuItem) {
+        restoreAfterWake.toggle()
+        sender.state = restoreAfterWake ? .on : .off
+    }
+
+    @objc private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+        sender.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    // MARK: Remembering the chosen output across sleep
+
+    /// Records output changes made anywhere (this menu, System Settings, the Sound menu) as the
+    /// user's choice, unless macOS made them because the previous device went away.
+    private func outputChanged() {
+        let previous = currentUID
+        currentUID = AudioOutput.current()?.uid
+        guard !sleeping, let new = currentUID, new != previous else { return }
+        let previousStillThere = previous.map { uid in AudioOutput.allOutputs().contains { $0.uid == uid } } ?? true
+        if previousStillThere { lastChosenUID = new }
+    }
+
+    @objc private func willSleep() {
+        sleeping = true
+        wakeWork?.cancel()
+    }
+
+    /// System wake and display wake both fire; collapse them into one restore, a few seconds
+    /// later so the display link is back up.
+    @objc private func didWake() {
+        wakeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.rediscoverMonitors()
+            guard self.restoreAfterWake, let uid = self.lastChosenUID else {
+                self.sleeping = false
+                return
+            }
+            DispatchQueue.global().async {
+                AudioOutput.restore(uid: uid)
+                DispatchQueue.main.async {
+                    self.currentUID = AudioOutput.current()?.uid
+                    self.sleeping = false
+                }
+            }
+        }
+        wakeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+    }
+}
