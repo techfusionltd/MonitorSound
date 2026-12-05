@@ -78,8 +78,8 @@ The app binary has a few helpers for troubleshooting:
 - **Reviving before switching.** A monitor tends to get stuck a few seconds after apps stop using
   it. An app that opens a stuck device (Chrome, for one) stalls and doesn't recover, and YouTube
   gives up on the video, so MonitorSound gets a monitor ready *before* switching to it. Switches
-  take up to about a second when the monitor needs reviving. It also revives the monitor you
-  just left, so switching back from System Settings or the Sound menu plays right away too.
+  take up to about a second when the monitor needs reviving. MonitorSound never touches the
+  other monitors' audio, because starting audio on one display can silence the one that's playing.
 - **After wake**, MonitorSound waits for the display link, returns to the output you last chose
   and runs the same check. Output changes macOS makes while the displays are asleep, or because
   a device disappeared, are not treated as your choice.
