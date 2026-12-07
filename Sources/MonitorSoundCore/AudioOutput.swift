@@ -175,6 +175,16 @@ public enum AudioOutput {
         set(device.id, kAudioDevicePropertyMute, UInt32(muted ? 1 : 0))
     }
 
+    /// Headphones get the headphones glyph in the macOS Sound menu: Bluetooth audio, or a
+    /// built-in output whose current data source is the headphone jack ('hdpn').
+    public static func isHeadphones(_ device: AudioDevice) -> Bool {
+        if device.transport == kAudioDeviceTransportTypeBluetooth
+            || device.transport == kAudioDeviceTransportTypeBluetoothLE { return true }
+        var source: UInt32 = 0
+        return get(device.id, kAudioDevicePropertyDataSource, &source, scope: kAudioObjectPropertyScopeOutput)
+            && source == 0x6864_706E // 'hdpn'
+    }
+
     // MARK: Helpers
 
     private static func device(_ id: AudioDeviceID) -> AudioDevice? {

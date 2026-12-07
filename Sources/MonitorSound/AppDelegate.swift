@@ -99,19 +99,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private static func symbolName(for device: AudioDevice) -> String {
+        if AudioOutput.isHeadphones(device) { return "headphones" }
         switch device.transport {
         case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
         case kAudioDeviceTransportTypeBuiltIn: return "laptopcomputer"
-        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return "headphones"
         case kAudioDeviceTransportTypeAirPlay: return "airplayaudio"
         default: return "hifispeaker"
         }
     }
 
-    /// Menu bar icon follows the selected output's volume, like the macOS Sound icon.
+    /// Menu bar icon matches the macOS Sound icon: headphones when the output is headphones,
+    /// otherwise a speaker that follows the volume.
     private func updateStatusIcon(level: Double?, muted: Bool) {
         let image: NSImage?
-        if muted {
+        if let device = AudioOutput.current(), AudioOutput.isHeadphones(device) {
+            image = NSImage(systemSymbolName: "headphones", accessibilityDescription: "MonitorSound, headphones")
+        } else if muted {
             image = NSImage(systemSymbolName: "speaker.slash.fill", accessibilityDescription: "MonitorSound, muted")
         } else if let level {
             image = NSImage(systemSymbolName: "speaker.wave.3.fill", variableValue: level,
